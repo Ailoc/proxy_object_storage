@@ -433,21 +433,6 @@ local:
   客户端(web/api) ->>+ osproxy: 文件uid
   osproxy-->>-客户端(web/api) : 加密下载链接
   ```
-## 庖丁解牛
-
-敬请期待...
-
-## grpc实现
-
-
-[grpc+ssl](https://github.com/qinguoyi/osproxy-grpc)
-
-## 讨论群
-* 微信群失效，加我微信，备注osproxy
-
-|    微信群    |     作者微信      |
-|:---------:|:-------------:|
-| ![group](image/group.jpg) | ![author](image/author.jpg)|
 
 
 
