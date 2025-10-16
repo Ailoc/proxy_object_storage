@@ -1,16 +1,33 @@
 package storage
 
 import (
-	"context"
-	"github.com/minio/minio-go/v7"
-	"github.com/qinguoyi/osproxy/app/pkg/utils"
-	"github.com/qinguoyi/osproxy/bootstrap/plugins"
-	"io"
+	"context" // 标准库：上下文管理
+	"io"      // 标准库：IO操作
+
+	"github.com/minio/minio-go/v7"                  // 第三方库：MinIO Go客户端SDK
+	"github.com/qinguoyi/osproxy/app/pkg/utils"     // 项目内部：工具函数和常量
+	"github.com/qinguoyi/osproxy/bootstrap/plugins" // 项目内部：插件系统（MinIO客户端）
 )
 
-// MinIOStorage minio存储
+// MinIOStorage MinIO对象存储适配器
+//
+// 功能说明：
+// MinIOStorage实现了Storage接口，提供对MinIO对象存储的操作能力
+// MinIO是一个高性能的分布式对象存储服务，兼容Amazon S3 API
+//
+// 设计特点：
+// - S3兼容：使用标准的S3 API，便于迁移和集成
+// - 高性能：支持多线程并发上传，提高传输效率
+// - 可扩展：支持分布式部署，可横向扩展存储容量
+// - 开源：完全开源，降低使用成本
+//
+// 适用场景：
+// - 私有云部署：企业内部对象存储解决方案
+// - 混合云：与公有云存储配合使用
+// - 开发测试：本地开发环境的存储方案
+// - 大文件存储：视频、图片、备份文件等
 type MinIOStorage struct {
-	client *minio.Client
+	client *minio.Client // MinIO客户端实例，负责与MinIO服务器通信
 }
 
 // NewMinIOStorage .

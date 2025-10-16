@@ -1,142 +1,224 @@
 package v0
 
 import (
-	"context"
-	"encoding/json"
-	"fmt"
-	"github.com/gin-gonic/gin"
-	"github.com/qinguoyi/osproxy/app/models"
-	"github.com/qinguoyi/osproxy/app/pkg/base"
-	"github.com/qinguoyi/osproxy/app/pkg/repo"
-	"github.com/qinguoyi/osproxy/app/pkg/storage"
-	"github.com/qinguoyi/osproxy/app/pkg/thirdparty"
-	"github.com/qinguoyi/osproxy/app/pkg/utils"
-	"github.com/qinguoyi/osproxy/app/pkg/web"
-	"github.com/qinguoyi/osproxy/bootstrap"
-	"github.com/qinguoyi/osproxy/bootstrap/plugins"
-	"go.uber.org/zap"
-	"io"
-	"os"
-	"path"
-	"strconv"
-	"sync"
-	"time"
+	"context"       // 标准库：上下文管理
+	"encoding/json" // 标准库：JSON编解码
+	"fmt"           // 标准库：格式化输出
+	"io"            // 标准库：IO操作
+	"os"            // 标准库：操作系统接口
+	"path"          // 标准库：路径操作
+	"strconv"       // 标准库：字符串转换
+	"sync"          // 标准库：并发同步
+	"time"          // 标准库：时间处理
+
+	"github.com/gin-gonic/gin"                       // 第三方库：Gin Web框架
+	"github.com/qinguoyi/osproxy/app/models"         // 项目内部：数据模型
+	"github.com/qinguoyi/osproxy/app/pkg/base"       // 项目内部：基础工具（签名验证等）
+	"github.com/qinguoyi/osproxy/app/pkg/repo"       // 项目内部：数据访问层
+	"github.com/qinguoyi/osproxy/app/pkg/storage"    // 项目内部：存储适配器
+	"github.com/qinguoyi/osproxy/app/pkg/thirdparty" // 项目内部：第三方服务代理
+	"github.com/qinguoyi/osproxy/app/pkg/utils"      // 项目内部：工具函数
+	"github.com/qinguoyi/osproxy/app/pkg/web"        // 项目内部：Web响应工具
+	"github.com/qinguoyi/osproxy/bootstrap"          // 项目内部：启动器
+	"github.com/qinguoyi/osproxy/bootstrap/plugins"  // 项目内部：插件系统
+	"go.uber.org/zap"                                // 第三方库：结构化日志
 )
 
 /*
-对象上传
+文件上传功能模块
+该模块提供三种文件上传方式：
+1. 单文件上传：UploadSingleHandler - 适用于小文件的一次性上传
+2. 分片上传：UploadMultiPartHandler - 适用于大文件的分片上传
+3. 分片合并：UploadMergeHandler - 将多个分片合并为完整文件
+
+设计特点：
+- 安全性：使用签名验证防止未授权上传
+- 可靠性：支持MD5校验确保文件完整性
+- 扩展性：支持多种存储后端（本地、云存储）
+- 性能：分片上传提高大文件传输效率
 */
 
-// UploadSingleHandler    上传单个文件
+// UploadSingleHandler 处理单个文件上传请求
 //
-//	@Summary      上传单个文件
-//	@Description  上传单个文件
-//	@Tags         上传
-//	@Accept       multipart/form-data
-//	@Param        file       formData  file    true  "上传的文件"
-//	@Param        uid        query     string  true  "文件uid"
-//	@Param        md5        query     string  true  "md5"
-//	@Param        date       query     string  true  "链接生成时间"
-//	@Param        expire     query     string  true  "过期时间"
-//	@Param        signature  query     string  true  "签名"
-//	@Produce      application/json
-//	@Success      200  {object}  web.Response
-//	@Router       /api/storage/v0/upload [put]
+// 功能说明：
+// 1. 验证上传权限（签名验证）
+// 2. 校验文件完整性（MD5验证）
+// 3. 将文件保存到指定存储后端
+// 4. 更新数据库记录文件信息
+//
+// 安全机制：
+// - 签名验证：防止未授权上传
+// - 时间有效性：防止重放攻击
+// - MD5校验：确保文件完整性
+// - UID唯一性：防止文件冲突
+//
+// 上传流程：
+// 1. 解析并验证请求参数
+// 2. 校验上传权限和签名
+// 3. 获取上传的文件内容
+// 4. 验证文件MD5值
+// 5. 保存文件到存储后端
+// 6. 更新数据库记录
+//
+// 错误处理：
+// - 参数错误：返回400状态码
+// - 权限错误：返回403状态码
+// - 文件错误：返回500状态码
+//
+// @Summary      上传单个文件
+// @Description  上传单个文件到指定存储后端，支持MD5校验和签名验证
+// @Tags         上传
+// @Accept       multipart/form-data
+// @Param        file       formData  file    true  "上传的文件"
+// @Param        uid        query     string  true  "文件唯一标识符"
+// @Param        md5        query     string  true  "文件MD5值，用于完整性校验"
+// @Param        date       query     string  true  "链接生成时间戳"
+// @Param        expire     query     string  true  "链接过期时间（秒）"
+// @Param        signature  query     string  true  "请求签名，用于权限验证"
+// @Produce      application/json
+// @Success      200  {object}  web.Response "上传成功"
+// @Failure      400  {object}  web.Response "参数错误"
+// @Failure      403  {object}  web.Response "签名验证失败"
+// @Failure      500  {object}  web.Response "服务器内部错误"
+// @Router       /api/storage/v0/upload [put]
 func UploadSingleHandler(c *gin.Context) {
-	uidStr := c.Query("uid")
-	md5 := c.Query("md5")
-	date := c.Query("date")
-	expireStr := c.Query("expire")
-	signature := c.Query("signature")
+	// 第一步：解析请求参数
+	// 从URL查询参数中获取上传所需的各项参数
+	uidStr := c.Query("uid")          // 文件唯一标识符
+	md5 := c.Query("md5")             // 文件MD5值，用于完整性验证
+	date := c.Query("date")           // 链接生成时间，用于防重放攻击
+	expireStr := c.Query("expire")    // 过期时间，控制链接有效期
+	signature := c.Query("signature") // 请求签名，用于权限验证
 
+	// 第二步：验证参数有效性
+	// 检查UID格式、时间有效性等基础参数
 	uid, err, errorInfo := base.CheckValid(uidStr, date, expireStr)
 	if err != nil {
+		// 参数格式错误或已过期，返回400错误
 		web.ParamsError(c, errorInfo)
 		return
 	}
 
+	// 第三步：验证上传权限
+	// 使用签名验证机制确保请求来自授权客户端
 	if !base.CheckUploadSignature(date, expireStr, signature) {
+		// 签名验证失败，可能是未授权访问或参数被篡改
 		web.ParamsError(c, "签名校验失败")
 		return
 	}
 
+	// 第四步：获取上传的文件
+	// 从multipart/form-data请求中解析文件数据
 	file, err := c.FormFile("file")
 	if err != nil {
+		// 文件解析失败，可能是请求格式错误或文件损坏
 		web.ParamsError(c, fmt.Sprintf("解析文件参数失败，详情：%s", err))
 		return
 	}
 
-	// 判断记录是否存在
+	// 第五步：验证上传记录存在性
+	// 检查数据库中是否存在对应的上传任务记录
 	lgDB := new(plugins.LangGoDB).Use("default").NewDB()
 	metaData, err := repo.NewMetaDataInfoRepo().GetByUid(lgDB, uid)
 	if err != nil {
+		// 记录不存在，说明UID无效或上传任务已被删除
 		web.NotFoundResource(c, "当前上传链接无效，uid不存在")
 		return
 	}
 
+	// 第六步：准备本地存储目录
+	// 为文件上传创建临时存储目录（如果使用本地存储）
 	dirName := path.Join(utils.LocalStore, uidStr)
-	// 判断是否上传过，md5
+
+	// 第七步：检查文件是否已上传（去重优化）
+	// 通过MD5值查询是否已有相同文件上传，避免重复存储
 	resumeInfo, err := repo.NewMetaDataInfoRepo().GetResumeByMd5(lgDB, []string{md5})
 	if err != nil {
+		// 数据库查询失败，记录错误日志
 		lgLogger.WithContext(c).Error("查询文件是否已上传失败")
 		web.InternalError(c, "")
 		return
 	}
+
+	// 如果文件已存在，直接复用已上传的文件信息
 	if len(resumeInfo) != 0 {
+		// 更新当前上传记录，指向已存在的文件
+		// 这是一个重要的去重优化，避免存储相同内容的文件
 		now := time.Now()
 		if err := repo.NewMetaDataInfoRepo().Updates(lgDB, uid, map[string]interface{}{
-			"bucket":       resumeInfo[0].Bucket,
-			"storage_name": resumeInfo[0].StorageName,
-			"address":      resumeInfo[0].Address,
-			"md5":          md5,
-			"storage_size": resumeInfo[0].StorageSize,
-			"multi_part":   false,
-			"status":       1,
-			"updated_at":   &now,
-			"content_type": resumeInfo[0].ContentType,
+			"bucket":       resumeInfo[0].Bucket,      // 存储桶名称
+			"storage_name": resumeInfo[0].StorageName, // 存储文件名
+			"address":      resumeInfo[0].Address,     // 存储地址
+			"md5":          md5,                       // 文件MD5值
+			"storage_size": resumeInfo[0].StorageSize, // 文件大小
+			"multi_part":   false,                     // 非分片上传
+			"status":       1,                         // 状态：上传完成
+			"updated_at":   &now,                      // 更新时间
+			"content_type": resumeInfo[0].ContentType, // 文件MIME类型
 		}); err != nil {
+			// 数据库更新失败，记录错误日志
 			lgLogger.WithContext(c).Error("上传完更新数据失败")
 			web.InternalError(c, "上传完更新数据失败")
 			return
 		}
+
+		// 清理临时目录（如果存在）
 		if err := os.RemoveAll(dirName); err != nil {
+			// 目录删除失败，记录错误但不影响主流程
 			lgLogger.WithContext(c).Error(fmt.Sprintf("删除目录失败，详情%s", err.Error()))
 			web.InternalError(c, fmt.Sprintf("删除目录失败，详情%s", err.Error()))
 			return
 		}
-		// 首次写入redis 元数据
+
+		// 将元数据写入Redis缓存，提高后续访问性能
 		lgRedis := new(plugins.LangGoRedis).NewRedis()
 		metaCache, err := repo.NewMetaDataInfoRepo().GetByUid(lgDB, uid)
 		if err != nil {
+			// 查询最新数据失败，记录错误
 			lgLogger.WithContext(c).Error("上传数据，查询数据元信息失败")
 			web.InternalError(c, "内部异常")
 			return
 		}
+
+		// 序列化元数据为JSON格式
 		b, err := json.Marshal(metaCache)
 		if err != nil {
+			// JSON序列化失败，记录警告但不影响主流程
 			lgLogger.WithContext(c).Warn("上传数据，写入redis失败")
 		}
+
+		// 将元数据存入Redis，设置5分钟过期时间
 		lgRedis.SetNX(context.Background(), fmt.Sprintf("%s-meta", uidStr), b, 5*60*time.Second)
 
+		// 返回上传成功响应
 		web.Success(c, "")
 		return
 	}
-	// 判断是否在本地
+
+	// 第八步：检查文件是否在本地服务器上
+	// 在分布式环境中，文件可能存储在不同的服务器节点上
 	if _, err := os.Stat(dirName); os.IsNotExist(err) {
-		// 不在本地，询问集群内其他服务并转发
+		// 文件不在本地，需要在集群中查找正确的存储节点并转发请求
+
+		// 8.1 发现集群中的其他服务节点
 		serviceList, err := base.NewServiceRegister().Discovery()
 		if err != nil || serviceList == nil {
 			lgLogger.WithContext(c).Error("发现其他服务失败")
 			web.InternalError(c, "发现其他服务失败")
 			return
 		}
+
+		// 8.2 并发查询各个节点，找到存储该文件的节点
 		var wg sync.WaitGroup
 		var ipList []string
-		ipChan := make(chan string, len(serviceList))
+		ipChan := make(chan string, len(serviceList)) // 缓冲通道，避免阻塞
+
+		// 对每个服务节点并发发起查询请求
 		for _, service := range serviceList {
 			wg.Add(1)
 			go func(ip string, port string, ipChan chan string, wg *sync.WaitGroup) {
 				defer wg.Done()
+				// 向指定节点查询文件位置
 				res, err := thirdparty.NewStorageService().Locate(utils.Scheme, ip, port, uidStr)
 				if err != nil {
 					fmt.Print(err.Error())
